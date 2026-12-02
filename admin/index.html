@@ -17,6 +17,8 @@
       service_role 키 입력 칸 없음. 로그인 = 카카오(앱과 동일 Supabase OAuth, implicit).
       외부 문자열(TourAPI·사진 API·본문)은 textContent로만 그림 (innerHTML 금지).
     · 배포: lifepack.kr 웹 repo → /admin/index.html. Supabase Redirect URLs에 https://lifepack.kr/admin/ 등록.
+    · 휴지통 메뉴 (2026-12-02): 휴지통 글 보기·복구·완전 삭제 + 연결 안 된 서버 사진 정리.  docs/45 §3-D
+      완전 삭제 = 마이그 76(staff + 휴지통 글만). 앱에는 없는 웹 전용 기능.
   -->
   <style>
     @font-face { font-family: 'Pretendard'; font-weight: 400; font-display: swap;
@@ -112,6 +114,14 @@
     .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--low); font-size: 11px; font-weight: 500; }
     .tdTitle { font-weight: 600; }
     .empty { padding: 60px 0; text-align: center; color: var(--ink-faint); }
+
+    /* ── 휴지통 (2026-12-02) ───────────────── */
+    .segTabs { display: flex; gap: 6px; margin-bottom: 14px; }
+    .note { background: var(--low); border-radius: 8px; padding: 10px 12px; font-size: 12px; color: var(--ink-soft); margin-bottom: 14px; white-space: pre-wrap; }
+    table.list th.ck, table.list td.ck { width: 40px; }
+    table.list input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--cta); cursor: pointer; display: block; }
+    .trashGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+    .trashGrid .tile .pick { top: 6px; right: 6px; }
 
     /* ── 편집 + 미리보기 ───────────────────── */
     .editorWrap { display: flex; gap: 20px; align-items: flex-start; }
@@ -612,6 +622,7 @@ function renderShell() {
       el('div', { class: 'sub' }, '콘텐츠'),
       el('button', { class: 'on', id: 'menuPosts', onClick: () => { closeSide(); setMenu('menuPosts'); showList(); } }, '📝 월별일정 포스트 작성'),
       el('button', { id: 'menuNotices', onClick: () => { closeSide(); setMenu('menuNotices'); showNotices(); } }, '📢 공지사항'),
+      el('button', { id: 'menuTrash', onClick: () => { closeSide(); setMenu('menuTrash'); showTrash(); } }, '🗑 휴지통'),
       el('div', { class: 'sub' }, '준비물'),
       el('button', { id: 'menuTemplates', onClick: () => { closeSide(); setMenu('menuTemplates'); showTemplates(); } }, '🎒 준비물 템플릿'),
       el('div', { class: 'sub' }, '시스템'),
@@ -2096,6 +2107,311 @@ function openNoticeEditor(notice) {
     if (!(await confirmDialog('이 공지를 초안으로 되돌릴까요?\n사용자 화면에서 바로 사라집니다.', { title: '발행 취소', confirmLabel: '발행 취소', danger: true }))) return;
     try { await withTimeout(setNoticePublished(notice.id, false), DB_TIMEOUT_MS, '발행 취소'); S.dirty = false; detach(); toast('초안으로 되돌렸어요'); showNotices(); }
     catch (e) { toast(e?.message || '실패했어요', true); }
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   휴지통 (2026-12-02 문지영) — 웹 전용 (앱에는 없음)                         docs/45 §3-D
+   · 탭 1 휴지통 글: 보기 · 복구(deleted_at 비움) · 완전 삭제(행 삭제)
+       완전 삭제 권한 = 마이그 76 posts_delete_staff_trash (staff + deleted_at 있는 글만).
+       좋아요·스크랩·댓글은 DB가 함께 삭제(CASCADE). 글에서 가져간 준비물은 남음.
+       글 먼저 → 실제로 지워진 글의 사진만 정리 (다른 글이 쓰면 보존).
+   · 탭 2 연결 안 된 사진: post-images 파일 중 어느 글(휴지통 포함)의
+       images · thumbnail_url · content 에도 안 나오는 것. 원본+썸네일을 한 장으로 묶음.
+   · 보호: 올린 지 7일 이내(임시저장 유효기간 7일과 동일) → 선택 불가.
+           이 브라우저 임시저장(lp_admin_draft_*)이 쓰는 사진 → 목록에서 제외.
+   · 사진 삭제 = Storage API remove (SQL 직접 삭제는 Supabase가 차단 — docs/18 §4-C).
+       remove()는 SELECT 정책이 없으면 에러 없이 0건 → 삭제된 개수를 세어 다르면 알림.
+   ═══════════════════════════════════════════════════════════════ */
+const ORPHAN_PROTECT_DAYS = 7;
+const DRAFT_PREFIX = 'lp_admin_draft_';
+
+function fmtSize(bytes) { const n = Number(bytes) || 0; return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'kB'; }
+
+/* ── 조회·변경 ── */
+async function fetchTrashedPosts() {
+  const { data, error } = await sb.from('posts').select('*').not('deleted_at', 'is', null).order('deleted_at', { ascending: false }).limit(1000);
+  if (error) throw error;
+  return data || [];
+}
+async function restorePosts(ids) {
+  const { data, error } = await sb.from('posts').update({ deleted_at: null }).in('id', ids).not('deleted_at', 'is', null).select('id');
+  if (error) throw error;
+  return (data || []).map(r => r.id);
+}
+// 실제로 지워진 id만 돌려줌 — 권한(마이그 76)이 없으면 에러 없이 빈 배열
+async function purgePosts(ids) {
+  const { data, error } = await sb.from('posts').delete().in('id', ids).not('deleted_at', 'is', null).select('id');
+  if (error) throw error;
+  return (data || []).map(r => r.id);
+}
+// 모든 글(살아 있는 글 + 휴지통)의 사진 참조 — staff는 마이그 65로 전체 조회 가능
+async function fetchPostRefs() {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb.from('posts').select('id,images,thumbnail_url,content').order('id').range(from, from + 999);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return rows;
+}
+function localDraftStrings() {
+  const out = [];
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(DRAFT_PREFIX)) out.push(localStorage.getItem(k) || ''); } } catch {}
+  return out;
+}
+async function listBucketFiles() {
+  const files = [];
+  async function walk(prefix, depth) {
+    for (let offset = 0; ; offset += 1000) {
+      const { data, error } = await sb.storage.from(POST_BUCKET).list(prefix, { limit: 1000, offset, sortBy: { column: 'name', order: 'asc' } });
+      if (error) throw error;
+      for (const it of data || []) {
+        const path = prefix ? prefix + '/' + it.name : it.name;
+        if (it.id === null || it.id === undefined) { if (depth < 3) await walk(path, depth + 1); }   // id 없음 = 폴더
+        else files.push({ path, size: Number(it.metadata && it.metadata.size) || 0, createdAt: it.created_at || null });
+      }
+      if (!data || data.length < 1000) break;
+    }
+  }
+  await walk('', 0);
+  return files;
+}
+async function removeBucketPaths(paths) {
+  let removed = 0;
+  for (let i = 0; i < paths.length; i += 100) {
+    const { data, error } = await sb.storage.from(POST_BUCKET).remove(paths.slice(i, i + 100));
+    if (error) throw error;
+    removed += (data || []).length;
+  }
+  return removed;
+}
+
+/* ── 계산 (순수 함수 — 서버 호출 없음) ── */
+function buildRefHaystack(postRows, draftStrings) {
+  return (postRows || []).map(p => JSON.stringify(p.images || '') + '\n' + (p.thumbnail_url || '') + '\n' + (p.content || '')).join('\n')
+    + '\n' + (draftStrings || []).join('\n');
+}
+function isFileReferenced(hay, filename) { return hay.includes('/' + filename) || hay.includes('/' + encodeURIComponent(filename)); }
+// 원본(monthly/x.webp)과 썸네일(monthly/thumb/x.webp)을 한 장으로 묶고, 참조 없는 것만 반환
+function computeOrphanPhotos(files, hay, now) {
+  const groups = new Map();
+  for (const f of files || []) {
+    const name = f.path.slice(f.path.lastIndexOf('/') + 1);
+    if (name === '.emptyFolderPlaceholder') continue;            // 대시보드 폴더 표시 파일 — 사진 아님
+    const isThumb = /\/thumb\/[^/]+$/.test(f.path);
+    const key = isThumb ? f.path.replace(/\/thumb\/([^/]+)$/, '/$1') : f.path;
+    let g = groups.get(key);
+    if (!g) { g = { key, name, paths: [], size: 0, createdAt: null, origPath: null, thumbPath: null, locked: false }; groups.set(key, g); }
+    g.paths.push(f.path); g.size += f.size;
+    if (isThumb) g.thumbPath = f.path; else g.origPath = f.path;
+    if (f.createdAt && (!g.createdAt || f.createdAt > g.createdAt)) g.createdAt = f.createdAt;
+  }
+  const limit = now - ORPHAN_PROTECT_DAYS * 86400000;
+  const out = [];
+  for (const g of groups.values()) {
+    if (isFileReferenced(hay, g.name)) continue;                 // 글(휴지통 포함)·임시저장이 사용 중
+    const t = g.createdAt ? new Date(g.createdAt).getTime() : NaN;
+    g.locked = !(t < limit);                                     // 7일 이내 또는 날짜 모름 → 보호 (안전 쪽)
+    out.push(g);
+  }
+  return out.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+// 글이 쓰는 서버(post-images) 사진의 원본 주소 — 외부 주소(사진 검색·TourAPI)는 제외
+function postBucketImageUrls(p) {
+  const urls = new Set();
+  (Array.isArray(p.images) ? p.images : []).forEach(i => { if (i && typeof i.url === 'string' && postImagePathFromUrl(i.url)) urls.add(i.url); });
+  const t = p.thumbnail_url;
+  if (typeof t === 'string' && postImagePathFromUrl(t)) urls.add(t.replace('/thumb/', '/'));
+  return [...urls];
+}
+
+/* ── 화면 ── */
+async function showTrash(tab) {
+  state.view = 'trash';
+  tab = tab === 'photos' ? 'photos' : 'posts';
+  setTop('휴지통');
+  const body = el('div');
+  clear($main).append(
+    el('div', { class: 'segTabs' },
+      el('button', { class: 'btn sm' + (tab === 'posts' ? ' primary' : ''), onClick: () => showTrash('posts') }, '휴지통 글'),
+      el('button', { class: 'btn sm' + (tab === 'photos' ? ' primary' : ''), onClick: () => showTrash('photos') }, '연결 안 된 사진')),
+    body);
+  if (tab === 'posts') await renderTrashPosts(body); else await renderOrphanPhotos(body);
+}
+
+async function renderTrashPosts(body) {
+  body.append(el('div', { class: 'empty' }, el('span', { class: 'spin' }), ' 불러오는 중…'));
+  let rows;
+  try { rows = await withTimeout(fetchTrashedPosts(), DB_TIMEOUT_MS, '휴지통 목록'); }
+  catch (e) { clear(body).append(el('div', { class: 'empty' }, '휴지통을 불러오지 못했어요: ' + (e?.message || e))); return; }
+  if (!body.isConnected) return;
+
+  const picked = new Set();
+  const boxes = new Map();
+  let busy = false;
+  const count = el('span', { class: 'caption' });
+  const restoreBtn = el('button', { class: 'btn sm', onClick: onRestore }, '복구');
+  const purgeBtn = el('button', { class: 'btn sm danger', onClick: onPurge }, '완전 삭제');
+  const allBox = el('input', { type: 'checkbox', title: '전체 선택', onChange: () => {
+    picked.clear(); if (allBox.checked) rows.forEach(p => picked.add(p.id)); sync();
+  } });
+  function sync() {
+    boxes.forEach((b, id) => { b.checked = picked.has(id); });
+    allBox.checked = rows.length > 0 && picked.size === rows.length;
+    count.textContent = '휴지통 ' + rows.length + '건 · 선택 ' + picked.size + '건';
+    restoreBtn.disabled = purgeBtn.disabled = busy || picked.size === 0;
+  }
+  function toggle(id) { if (picked.has(id)) picked.delete(id); else picked.add(id); sync(); }
+
+  const table = el('table', { class: 'list' });
+  table.append(el('thead', {}, el('tr', {}, el('th', { class: 'ck' }, allBox), ...['', '제목', '상태', '월', '사진', '스크랩 · 댓글', '지운 날'].map(h => el('th', {}, h)))));
+  const tb = el('tbody');
+  rows.forEach(p => {
+    const box = el('input', { type: 'checkbox', onChange: () => toggle(p.id) });
+    boxes.set(p.id, box);
+    const nImg = (Array.isArray(p.images) ? p.images : []).length;
+    const nSrv = postBucketImageUrls(p).length;
+    const nScrap = Number(p.scrap_count) || 0, nCom = Number(p.comment_count) || 0;
+    tb.append(el('tr', { class: 'rowBtn', onClick: e => { if (e.target === box) return; toggle(p.id); } },
+      el('td', { class: 'ck' }, box),
+      el('td', {}, p.thumbnail_url ? el('img', { class: 'thumb', src: p.thumbnail_url, alt: '', loading: 'lazy' }) : el('span', { class: 'thumb' })),
+      el('td', { class: 'tdTitle' }, p.title),
+      el('td', {}, el('span', { class: 'tag', style: p.published_at ? { background: '#E8F1F8', color: '#2A6DB1' } : null }, p.published_at ? '발행' : '초안')),
+      el('td', { class: 'small' }, postMonths(p)),
+      el('td', { class: 'small' }, nImg ? '🖼 ' + nImg + (nSrv ? ' (서버 ' + nSrv + ')' : '') : ''),
+      el('td', { class: 'small' }, nScrap || nCom ? '스크랩 ' + nScrap + ' · 댓글 ' + nCom : ''),
+      el('td', { class: 'small muted' }, fmtKoDate(p.deleted_at))));
+  });
+  table.append(tb);
+  clear(body).append(
+    el('div', { class: 'note' }, '관리자에서 "삭제"한 글이 여기에 남아 있어요. 사용자 화면에는 보이지 않아요.\n복구 = 목록으로 되돌리기 · 완전 삭제 = DB에서 지우기 (되돌릴 수 없어요)'),
+    el('div', { class: 'toolbar' }, restoreBtn, purgeBtn, el('button', { class: 'btn sm', onClick: () => showTrash('posts') }, '새로고침'), count),
+    table);
+  if (!rows.length) body.append(el('div', { class: 'empty' }, '휴지통이 비어 있어요'));
+  sync();
+
+  async function onRestore() {
+    const ids = [...picked];
+    const nPub = rows.filter(p => picked.has(p.id) && p.published_at).length;
+    const ok = await confirmDialog('선택한 글 ' + ids.length + '건을 복구할까요?\n\n'
+      + (nPub ? '발행 상태였던 글 ' + nPub + '건은 복구하는 즉시 사용자 화면에 다시 보여요.' : '모두 초안이라 복구해도 사용자에게는 보이지 않아요.'),
+      { title: '글 복구', confirmLabel: '복구' });
+    if (!ok) return;
+    busy = true; sync();
+    try {
+      const done = await withTimeout(restorePosts(ids), DB_TIMEOUT_MS, '복구');
+      if (done.length !== ids.length) toast((ids.length - done.length) + '건은 복구되지 않았어요', true);
+      toast(done.length + '건을 복구했어요');
+      showTrash('posts');
+    } catch (e) { busy = false; sync(); toast(e?.message || '복구에 실패했어요', true); }
+  }
+
+  async function onPurge() {
+    const sel = rows.filter(p => picked.has(p.id));
+    const ids = sel.map(p => p.id);
+    const nScrap = sel.reduce((a, p) => a + (Number(p.scrap_count) || 0), 0);
+    const nCom = sel.reduce((a, p) => a + (Number(p.comment_count) || 0), 0);
+    const nSrv = new Set(sel.flatMap(postBucketImageUrls)).size;
+    const ok = await confirmDialog('선택한 글 ' + ids.length + '건을 완전히 삭제할까요?\n되돌릴 수 없어요.\n\n함께 삭제되는 것\n· 이 글의 스크랩 ' + nScrap + ' · 댓글 ' + nCom + ' · 좋아요\n· 이 글만 쓰는 서버 사진 (최대 ' + nSrv + '장)\n\n글에서 가져간 사용자 준비물은 남아요.',
+      { title: '완전 삭제', confirmLabel: '완전 삭제', danger: true });
+    if (!ok) return;
+    busy = true; sync();
+    let done;
+    try { done = await withTimeout(purgePosts(ids), 30000, '완전 삭제'); }
+    catch (e) { busy = false; sync(); toast(e?.message || '완전 삭제에 실패했어요', true); return; }
+    if (!done.length) {
+      busy = false; sync();
+      await alertDialog('삭제된 글이 없어요.\n\n완전 삭제 권한(SQL 76 · posts_delete_staff_trash)이 아직 적용되지 않았을 수 있어요.', '완전 삭제 안 됨');
+      return;
+    }
+    done.forEach(id => { try { localStorage.removeItem(DRAFT_PREFIX + id); } catch {} });   // 없는 글의 임시저장 정리
+    // 사진 정리 — 실제로 지워진 글의 사진만, 다른 글·임시저장이 쓰면 보존
+    let photoMsg = '';
+    const urls = [...new Set(sel.filter(p => done.includes(p.id)).flatMap(postBucketImageUrls))];
+    if (urls.length) {
+      try {
+        const hay = buildRefHaystack(await withTimeout(fetchPostRefs(), 30000, '사진 참조 확인'), localDraftStrings());
+        const paths = [];
+        urls.forEach(u => {
+          const p = postImagePathFromUrl(u); if (!p) return;
+          if (isFileReferenced(hay, p.slice(p.lastIndexOf('/') + 1))) return;
+          paths.push(p);
+          const t = p.replace(/\/([^/]+)$/, '/thumb/$1'); if (t !== p) paths.push(t);
+        });
+        const removed = await withTimeout(removeBucketPaths(paths), 30000, '사진 삭제');
+        photoMsg = ' · 서버 사진 파일 ' + removed + '개 삭제';
+      } catch (e) { photoMsg = ' · 사진 정리는 실패했어요 ("연결 안 된 사진" 탭에서 7일 뒤 정리)'; }
+    }
+    if (done.length !== ids.length) toast((ids.length - done.length) + '건은 삭제되지 않았어요', true);
+    toast('글 ' + done.length + '건을 완전히 삭제했어요' + photoMsg);
+    showTrash('posts');
+  }
+}
+
+async function renderOrphanPhotos(body) {
+  body.append(el('div', { class: 'empty' }, el('span', { class: 'spin' }), ' 서버 사진을 대조하는 중…'));
+  let items;
+  try {
+    const [files, refs] = await withTimeout(Promise.all([listBucketFiles(), fetchPostRefs()]), 30000, '사진 목록');
+    items = computeOrphanPhotos(files, buildRefHaystack(refs, localDraftStrings()), Date.now());
+  } catch (e) { clear(body).append(el('div', { class: 'empty' }, '사진 목록을 불러오지 못했어요: ' + (e?.message || e))); return; }
+  if (!body.isConnected) return;
+
+  const free = items.filter(g => !g.locked);
+  const picked = new Set();
+  const marks = new Map();
+  let busy = false;
+  const publicUrl = path => sb.storage.from(POST_BUCKET).getPublicUrl(path).data.publicUrl;
+  const count = el('span', { class: 'caption' });
+  const allBtn = el('button', { class: 'btn sm', onClick: () => { const all = picked.size === free.length; picked.clear(); if (!all) free.forEach(g => picked.add(g.key)); sync(); } }, '전체 선택');
+  const delBtn = el('button', { class: 'btn sm danger', onClick: onDelete }, '선택 삭제');
+  function sync() {
+    marks.forEach((m, key) => { const on = picked.has(key); m.pick.classList.toggle('on', on); m.pic.classList.toggle('on', on); m.pick.textContent = on ? '✓' : ''; });
+    const bytes = items.reduce((a, g) => a + g.size, 0);
+    count.textContent = '연결 안 된 사진 ' + items.length + '장 (' + fmtSize(bytes) + ')' + (items.length - free.length ? ' · 보호 중 ' + (items.length - free.length) + '장' : '') + ' · 선택 ' + picked.size + '장';
+    allBtn.textContent = free.length && picked.size === free.length ? '선택 해제' : '전체 선택';
+    allBtn.disabled = busy || !free.length;
+    delBtn.disabled = busy || picked.size === 0;
+  }
+  function toggle(key) { if (picked.has(key)) picked.delete(key); else picked.add(key); sync(); }
+
+  const grid = el('div', { class: 'trashGrid' });
+  items.forEach(g => {
+    const pick = g.locked ? null : el('span', { class: 'pick', title: '선택', onClick: e => { e.stopPropagation(); toggle(g.key); } });
+    const pic = el('div', { class: 'pic', title: '크게 보기', onClick: () => openLightbox(publicUrl(g.origPath || g.thumbPath)) },
+      el('img', { src: publicUrl(g.thumbPath || g.origPath), alt: '', loading: 'lazy' }), pick);
+    if (pick) marks.set(g.key, { pick, pic });
+    grid.append(el('div', { class: 'tile' + (g.locked ? ' dim' : '') }, pic,
+      el('div', { class: 'tt ellip', title: g.key }, g.key),
+      el('div', {}, fmtKoDate(g.createdAt) + ' · ' + fmtSize(g.size) + ' · 파일 ' + g.paths.length + '개'),
+      g.locked ? el('div', { class: 'caption' }, '보호 중 (올린 지 ' + ORPHAN_PROTECT_DAYS + '일 이내)') : null));
+  });
+  clear(body).append(
+    el('div', { class: 'note' }, '어느 글(휴지통 글 포함)에도 연결되지 않은 서버 사진이에요. 글쓰기에서 올린 뒤 저장하지 않고 나가면 남아요.\n올린 지 ' + ORPHAN_PROTECT_DAYS + '일이 안 된 사진은 보호되고, 이 브라우저에 임시저장된 글의 사진은 목록에 나오지 않아요. 삭제하면 되돌릴 수 없어요.'),
+    el('div', { class: 'toolbar' }, allBtn, delBtn, el('button', { class: 'btn sm', onClick: () => showTrash('photos') }, '새로고침'), count),
+    grid);
+  if (!items.length) body.append(el('div', { class: 'empty' }, '연결 안 된 사진이 없어요'));
+  sync();
+
+  async function onDelete() {
+    const sel = items.filter(g => picked.has(g.key));
+    const nFiles = sel.reduce((a, g) => a + g.paths.length, 0);
+    const ok = await confirmDialog('선택한 사진 ' + sel.length + '장(파일 ' + nFiles + '개)을 서버에서 삭제할까요?\n되돌릴 수 없어요.', { title: '사진 삭제', confirmLabel: '삭제', danger: true });
+    if (!ok) return;
+    busy = true; sync();
+    try {
+      // 삭제 직전 재확인 — 그 사이 저장된 글이 쓰는 사진은 남김
+      const hay = buildRefHaystack(await withTimeout(fetchPostRefs(), 30000, '사진 참조 확인'), localDraftStrings());
+      const safe = sel.filter(g => !isFileReferenced(hay, g.name));
+      const paths = safe.flatMap(g => g.paths);
+      const removed = paths.length ? await withTimeout(removeBucketPaths(paths), 30000, '사진 삭제') : 0;
+      if (safe.length !== sel.length) toast((sel.length - safe.length) + '장은 그 사이 글에 연결돼 남겨뒀어요', true);
+      if (removed !== paths.length) await alertDialog('요청한 파일 ' + paths.length + '개 중 ' + removed + '개만 삭제됐어요.\n\n사진 삭제 권한(post-images staff select · delete)을 확인해주세요.', '일부만 삭제됨');
+      else toast('사진 ' + safe.length + '장(파일 ' + removed + '개)을 삭제했어요');
+      showTrash('photos');
+    } catch (e) { busy = false; sync(); toast(e?.message || '사진 삭제에 실패했어요', true); }
   }
 }
 
