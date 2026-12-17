@@ -706,7 +706,7 @@ async function showList() {
       const nImg = (p.images || []).length;
       const tr = el('tr', { class: 'rowBtn', onClick: e => { if (e.target.closest('button')) return; openEditor(p.id); } },
         el('td', {}, p.thumbnail_url ? el('img', { class: 'thumb', src: p.thumbnail_url, alt: '', loading: 'lazy' }) : el('span', { class: 'thumb' })),
-        el('td', { class: 'tdTitle' }, p.title, p.published_at === null ? el('span', { class: 'tag', style: { marginLeft: '6px' } }, '초안') : null),
+        el('td', { class: 'tdTitle' }, p.title, p.published_at === null ? el('span', { class: 'tag', style: { marginLeft: '6px', background: '#E8F1F8', color: '#2A6DB1' } }, '초안') : null), // 2026-12-17 문지영: 초안 = 파란색(글 · 공지 · 휴지통 목록 공통)
         el('td', {}, p.category ? el('span', { class: 'tag' }, p.category) : ''),
         el('td', { class: 'small' }, postMonths(p)),
         el('td', { class: 'small' }, nLoc ? '📍 ' + nLoc : ''),
@@ -2003,7 +2003,7 @@ async function showNotices() {
   rows.forEach(n => tb.append(el('tr', { class: 'rowBtn', onClick: e => { if (e.target.closest('button')) return; openNoticeEditor(n); } },
     el('td', {}, n.image_url ? el('img', { class: 'thumb', src: n.image_url, alt: '', loading: 'lazy', style: { objectFit: 'cover' } }) : el('span', { class: 'thumb' })),
     el('td', { class: 'tdTitle' }, n.title, n.is_critical ? el('span', { class: 'tag', style: { marginLeft: '6px', background: '#FFEEEB', color: '#E74C3C' } }, '중요') : null),
-    el('td', {}, el('span', { class: 'tag', style: n.published_at ? { background: '#E8F1F8', color: '#2A6DB1' } : null }, n.published_at ? '발행됨' : '초안')),
+    el('td', {}, el('span', { class: 'tag', style: n.published_at ? null : { background: '#E8F1F8', color: '#2A6DB1' } }, n.published_at ? '발행됨' : '초안')), // 2026-12-17 문지영: 초안 = 파란색 · 발행됨 = 회색(구: 반대)
     el('td', { class: 'small muted' }, fmtNoticeDate(n.published_at || n.created_at)),
     el('td', {}, el('div', { class: 'row' },
       el('button', { class: 'btn sm', onClick: () => openNoticeEditor(n) }, '수정'),
@@ -2290,7 +2290,7 @@ async function renderTrashPosts(body) {
       el('td', { class: 'ck' }, box),
       el('td', {}, p.thumbnail_url ? el('img', { class: 'thumb', src: p.thumbnail_url, alt: '', loading: 'lazy' }) : el('span', { class: 'thumb' })),
       el('td', { class: 'tdTitle' }, p.title),
-      el('td', {}, el('span', { class: 'tag', style: p.published_at ? { background: '#E8F1F8', color: '#2A6DB1' } : null }, p.published_at ? '발행' : '초안')),
+      el('td', {}, el('span', { class: 'tag', style: p.published_at ? null : { background: '#E8F1F8', color: '#2A6DB1' } }, p.published_at ? '발행' : '초안')), // 2026-12-17 문지영: 초안 = 파란색 · 발행 = 회색(구: 반대)
       el('td', { class: 'small' }, postMonths(p)),
       el('td', { class: 'small' }, nImg ? '🖼 ' + nImg + (nSrv ? ' (서버 ' + nSrv + ')' : '') : ''),
       el('td', { class: 'small' }, nScrap || nCom ? '스크랩 ' + nScrap + ' · 댓글 ' + nCom : ''),
