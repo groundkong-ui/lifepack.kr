@@ -65,6 +65,8 @@
     .btn.pill { border-radius: 999px; }
     .btn.sm { height: 34px; padding: 0 12px; font-size: 13px; }
     .btn.ghost { border-color: transparent; }
+    /* 2026-12-17 문지영 "로그아웃, 새로고침 테두리좀 이쁘게" → A안: 진한 테두리(--cta) → 옆 검색 칸 · 선택 칸과 같은 연한 선(--line). 글자색 · 크기는 그대로 */
+    .btn.soft { border-color: var(--line); }
     .btn.danger { border-color: transparent; color: var(--warn); }
     .btn.kakao { background: var(--kakao); border-color: var(--kakao); color: #191919; height: 52px; font-size: 15px; width: 100%; max-width: 360px; }
     .iconBtn { width: 28px; height: 28px; border: 0; background: transparent; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; color: var(--ink); }
@@ -84,7 +86,6 @@
     .menu button { text-align: left; height: 40px; padding: 0 12px; border-radius: 8px; border: 0; background: transparent; font-size: 14px; color: var(--ink-soft); display: flex; align-items: center; gap: 8px; }
     .menu button.on { background: var(--brand-soft); color: var(--ink); font-weight: 600; }
     .menu button:hover:not(.on) { background: var(--low); }
-    .menu .sub { font-size: 11px; color: var(--ink-faint); padding: 14px 12px 4px; }
     .sideFoot { margin-top: auto; border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--ink-soft); }
     .sideFoot .who { display: flex; align-items: center; gap: 8px; }
     .sideFoot .who img, .sideFoot .who .av { width: 28px; height: 28px; border-radius: 50%; background: var(--low); object-fit: cover; }
@@ -639,21 +640,18 @@ function renderShell() {
   $side = el('aside', { class: 'side' },
     brandMark(),
     el('div', { class: 'menu' },
-      el('div', { class: 'sub' }, '콘텐츠'),
-      // 2026-12-17 문지영: 메뉴 이모티콘 5개 제거 · "월별일정 포스트 작성" → "포스트 작성"
+      // 2026-12-17 문지영: 메뉴 이모티콘 5개 제거 · "월별일정 포스트 작성" → "포스트 작성" · 소제목(콘텐츠 · 준비물 · 시스템) 삭제 — 메뉴 5개가 같은 간격으로 이어짐
       el('button', { class: 'on', id: 'menuPosts', onClick: () => { closeSide(); setMenu('menuPosts'); showList(); } }, '포스트 작성'),
       el('button', { id: 'menuNotices', onClick: () => { closeSide(); setMenu('menuNotices'); showNotices(); } }, '공지사항'),
       el('button', { id: 'menuTrash', onClick: () => { closeSide(); setMenu('menuTrash'); showTrash(); } }, '휴지통'),
-      el('div', { class: 'sub' }, '준비물'),
       el('button', { id: 'menuTemplates', onClick: () => { closeSide(); setMenu('menuTemplates'); showTemplates(); } }, '준비물 템플릿'),
-      el('div', { class: 'sub' }, '시스템'),
       el('button', { id: 'menuSettings', onClick: () => { closeSide(); renderSettings(false); } }, '설정'),
     ),
     el('div', { class: 'sideFoot' },
       el('div', { class: 'who' },
         state.profile.profile_image ? el('img', { src: state.profile.profile_image, alt: '' }) : el('span', { class: 'av' }),
         el('span', {}, state.profile.nickname || 'Staff', el('br'), el('span', { class: 'caption' }, 'staff'))),
-      el('button', { class: 'btn sm', onClick: logout }, '로그아웃'),
+      el('button', { class: 'btn sm soft', onClick: logout }, '로그아웃'),
       el('span', { class: 'caption' }, state.cfg.autoLogoutDays ? state.cfg.autoLogoutDays + '일 미사용 시 자동 로그아웃' : '자동 로그아웃 끔'),
     ));
   $title = el('h1', {}, '월별일정 포스트');
@@ -696,7 +694,7 @@ async function showList() {
   const cat = el('select', { class: 'input' }, el('option', { value: '' }, '전체 카테고리'), ...POST_CATEGORIES.map(c => el('option', { value: c, selected: c === '월별일정' }, c)));
   const mon = el('select', { class: 'input' }, el('option', { value: '' }, '모든 달'), ...Array.from({ length: 12 }, (_, i) => el('option', { value: i + 1 }, (i + 1) + '월')));
   const count = el('span', { class: 'caption' });
-  const refresh = el('button', { class: 'btn sm', onClick: load }, '새로고침');
+  const refresh = el('button', { class: 'btn sm soft', onClick: load }, '새로고침');
   const table = el('table', { class: 'list oneLine' });   // 2026-12-17: 제목 칸만 줄바꿈 · 나머지 한 줄 (CSS oneLine · tableScroll)
   const empty = el('div', { class: 'empty hidden' }, '아직 등록된 글이 없어요');
   $main.append(el('div', { class: 'toolbar' }, q, cat, mon, refresh, count), el('div', { class: 'tableScroll' }, table), empty);
@@ -723,7 +721,7 @@ async function showList() {
         el('td', { class: 'small' }, nImg ? '🖼 ' + nImg : ''),
         el('td', { class: 'small muted' }, fmtKoDate(p.created_at)),
         el('td', {}, el('div', { class: 'row' },
-          el('button', { class: 'btn sm', onClick: () => openEditor(p.id) }, '수정'),
+          el('button', { class: 'btn sm ghost', onClick: () => openEditor(p.id) }, '수정'),   // 2026-12-17 문지영 "수정도 테두리 없어도 괜찮아" — 글 목록만(공지사항 목록의 [수정]은 그대로)
           el('button', { class: 'btn sm danger', onClick: async () => {
             const ok = await confirmDialog('[' + p.title + ']을(를) 휴지통으로 이동할까요?', { title: '글 삭제', confirmLabel: '삭제', danger: true });
             if (!ok) return;
@@ -2310,7 +2308,7 @@ async function renderTrashPosts(body) {
   table.append(tb);
   clear(body).append(
     el('div', { class: 'note' }, '관리자에서 "삭제"한 글이 여기에 남아 있어요. 사용자 화면에는 보이지 않아요.\n보기 = 내용 확인 · 복사 · 복구 = 목록으로 되돌리기 · 완전 삭제 = DB에서 지우기 (되돌릴 수 없어요)'),
-    el('div', { class: 'toolbar' }, restoreBtn, purgeBtn, el('button', { class: 'btn sm', onClick: () => showTrash('posts') }, '새로고침'), count),
+    el('div', { class: 'toolbar' }, restoreBtn, purgeBtn, el('button', { class: 'btn sm soft', onClick: () => showTrash('posts') }, '새로고침'), count),
     table);
   if (!rows.length) body.append(el('div', { class: 'empty' }, '휴지통이 비어 있어요'));
   sync();
@@ -2586,7 +2584,7 @@ async function renderOrphanPhotos(body) {
   });
   clear(body).append(
     el('div', { class: 'note' }, '어느 글(휴지통 글 포함)에도 연결되지 않은 서버 사진이에요. 글쓰기에서 올린 뒤 저장하지 않고 나가면 남아요.\n올린 지 ' + ORPHAN_PROTECT_DAYS + '일이 안 된 사진은 보호되고, 이 브라우저에 임시저장된 글의 사진은 목록에 나오지 않아요. 삭제하면 되돌릴 수 없어요.'),
-    el('div', { class: 'toolbar' }, allBtn, delBtn, el('button', { class: 'btn sm', onClick: () => showTrash('photos') }, '새로고침'), count),
+    el('div', { class: 'toolbar' }, allBtn, delBtn, el('button', { class: 'btn sm soft', onClick: () => showTrash('photos') }, '새로고침'), count),
     grid);
   if (!items.length) body.append(el('div', { class: 'empty' }, '연결 안 된 사진이 없어요'));
   sync();
